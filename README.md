@@ -28,6 +28,7 @@ lands.
 ## Project decisions
 
 - [ADR 0001 — Repository and provenance architecture][architecture]
+- [ADR 0002 — Registry protocol v1 proposal](docs/adr/0002-registry-protocol-v1.md)
 - [Privacy constraints](docs/privacy.md)
 
 [architecture]: docs/adr/0001-provenance-architecture.md
