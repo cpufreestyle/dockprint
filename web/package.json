@@ -7,6 +7,7 @@
   "scripts": {
     "check": "tsc --noEmit",
     "build": "esbuild src/fingerprint.ts src/fingerprint.worker.ts --bundle --format=esm --outdir=dist",
+    "build:app": "node app/build.mjs",
     "test": "npm run check && npm run build && node --test test/fingerprint.test.mjs"
   },
   "dependencies": {

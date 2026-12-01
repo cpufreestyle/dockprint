@@ -1,0 +1,8 @@
+/* Additions for the deployable web app.
+   The base stylesheet is copied from design/provenance/styles.css by
+   app/build.mjs, so this file only carries rules that the design preview
+   does not need. */
+
+.local-file { display: block; margin-top: .9rem; font-weight: 700; font-size: .93rem; }
+.local-file input { margin-top: .35rem; font-weight: 400; font-size: .9rem; }
+.local-note { margin-top: .55rem; color: var(--muted); font-size: .85rem; }

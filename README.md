@@ -25,10 +25,24 @@ and pushes to `main`. The bootstrap check covers repository Markdown. The
 architecture record describes the paths and checks to add as implementation
 lands.
 
+## Web app
+
+`web/app/` holds the deployable app. It computes a real SHA-256 fingerprint of a
+selected file in a browser worker and keeps the file bytes on the device.
+
+```sh
+npm ci --prefix web --ignore-scripts --no-audit --no-fund
+npm run build:app
+```
+
+The build writes `web/app/dist/`, a static directory that a static host can
+serve. See [the app notes](web/app/README.md) for the deployment rules.
+
 ## Project decisions
 
 - [ADR 0001 — Repository and provenance architecture][architecture]
 - [ADR 0002 — Registry protocol v1 proposal](docs/adr/0002-registry-protocol-v1.md)
+- [ADR 0003 — Deployable web app and same-origin rules](docs/adr/0003-deployable-web-app.md)
 - [Privacy constraints](docs/privacy.md)
 
 [architecture]: docs/adr/0001-provenance-architecture.md
