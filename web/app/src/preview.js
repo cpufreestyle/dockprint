@@ -12,18 +12,13 @@ const samples = {
 };
 
 const records = new Map([['tide', ['Registered']], ['pier', ['Registered', 'Revoked']]]);
-const recordMeta = new Map();
 const recordButtons = new Map();
 const sections = ['register', 'verify', 'history'];
-const dialog = byId('revoke-dialog');
 let selectedRecord = 'tide';
 let selectedVerification;
-let registration = { key: null, digest: null };
 let localVerification;
 let verificationHash;
 let verificationLookup;
-let walletConnected = false;
-let transaction;
 
 let activeController;
 
@@ -70,7 +65,7 @@ function formatBytes(bytes) {
 }
 
 function showPage(moveFocus) {
-  const page = location.hash.slice(1);
+  const page = location.hash.slice(1).split('/')[0];
   if (page === 'main') return;
   const active = sections.includes(page) ? page : 'register';
   for (const section of sections) {
@@ -104,31 +99,14 @@ function recordState(id) {
 }
 
 function recordLabel(id) {
-  const meta = recordMeta.get(id);
-  if (meta) return `${meta.name} · This device`;
   return `${samples[id].name} · Sample publisher`;
 }
 
 function recordDigest(id) {
-  return recordMeta.get(id)?.digest ?? samples[id].digest;
-}
-
-function updateActions() {
-  const register = byId('register-action');
-  const registered = registration.key !== null && records.has(registration.key);
-  register.disabled = !registration.digest || Boolean(transaction) || registered;
-  if (registered) register.textContent = 'Registration complete';
-  else register.textContent = walletConnected ? 'Register fingerprint' : 'Connect wallet';
-
-  const revoke = byId('revoke-action');
-  revoke.hidden = recordState(selectedRecord) === 'Revoked';
-  revoke.disabled = Boolean(transaction);
-  revoke.textContent = walletConnected ? 'Revoke registration' : 'Connect wallet to revoke';
-  byId('advance').disabled = transaction?.phase !== 'pending' || !transaction.manual;
+  return samples[id].digest;
 }
 
 function selectRecord(id) {
-  if (selectedRecord !== id) notice(byId('revoke-status'));
   selectedRecord = id;
   renderHistory();
 }
@@ -152,78 +130,6 @@ function renderHistory() {
   byId('record-state').textContent = recordLabel(selectedRecord);
   byId('record-digest').textContent = recordDigest(selectedRecord);
   byId('record-events').replaceChildren(...records.get(selectedRecord).map((event) => element('li', `${event} by the publisher`)));
-  if (transaction?.action === 'revoke' && transaction.record === selectedRecord) {
-    if (transaction.phase === 'pending') showTransactionPending();
-    else notice(byId('revoke-status'), 'Check your wallet', 'Approve the revocation request in your wallet.');
-  }
-  updateActions();
-}
-
-function connectWallet(status, instruction) {
-  const mode = byId('transaction-mode').value;
-  if (mode === 'rejected') {
-    notice(status, 'Wallet connection declined', 'Connect your wallet again when you’re ready.', 'warning');
-    return;
-  }
-  if (mode === 'network') {
-    notice(status, 'Wrong wallet network', 'Switch to the registry network in your wallet, then try again.', 'warning');
-    return;
-  }
-  walletConnected = true;
-  updateActions();
-  notice(status, 'Wallet connected', instruction);
-}
-
-function showTransactionPending() {
-  notice(transaction.status, 'Transaction pending', 'The request was submitted. Wait for confirmation before trying again.', 'warning');
-}
-
-function completeTransaction() {
-  const { action, record, status } = transaction;
-  transaction = undefined;
-  byId('scenario-status').textContent = 'Sample transaction confirmed.';
-  if (action === 'register') {
-    records.set(record, ['Registered']);
-    recordMeta.set(record, { name: samples[record].name, digest: samples[record].digest });
-    notice(status, 'Fingerprint registered', 'The registration is now in history.');
-    byId('registration-history').hidden = false;
-  } else {
-    records.get(record).push('Revoked');
-    if (selectedRecord === record) {
-      notice(status, 'Registration revoked', 'Both events are preserved in the activity history.');
-    }
-  }
-  renderHistory();
-  if (selectedVerification === record) resetVerification();
-}
-
-function requestTransaction(action, record, status) {
-  const mode = byId('transaction-mode').value;
-  byId('scenario-status').textContent = '';
-  if (mode === 'network') {
-    notice(status, 'Wrong wallet network', 'Switch to the registry network in your wallet, then try again.', 'warning');
-    return;
-  }
-  if (mode === 'rpc') {
-    notice(status, 'Registry connection unavailable', 'The request wasn’t submitted. Try again when the connection recovers.', 'error');
-    return;
-  }
-  transaction = { action, record, status, phase: 'wallet', manual: mode === 'pending' };
-  notice(status, 'Check your wallet', `Approve the ${action === 'revoke' ? 'revocation' : 'registration'} request in your wallet.`);
-  updateActions();
-  window.setTimeout(() => {
-    const recordIsVisible = action === 'register' || selectedRecord === record;
-    if (mode === 'rejected') {
-      transaction = undefined;
-      if (recordIsVisible) notice(status, 'Wallet request rejected', 'The record is unchanged. Try again when you’re ready.', 'warning');
-    } else {
-      transaction.phase = 'pending';
-      if (recordIsVisible) showTransactionPending();
-      byId('scenario-status').textContent = 'A sample transaction is pending.';
-      if (mode === 'success') window.setTimeout(completeTransaction, 550);
-    }
-    updateActions();
-  }, 450);
 }
 
 function resetVerification() {
@@ -268,7 +174,12 @@ function showRegistryResult(result, digest) {
   list.setAttribute('aria-label', 'Matching publisher registrations');
   for (const record of result.records) {
     const item = element('li', '');
-    item.append(element('strong', record.status === 'active' ? 'Active' : 'Revoked'), element('code', record.publisher));
+    const history = element('a', '');
+    history.className = 'text-link';
+    history.href = '#history/' + record.digest + '/' + record.publisher;
+    history.setAttribute('aria-label', 'View record history for ' + record.publisher);
+    history.append(element('code', record.publisher));
+    item.append(element('strong', record.status === 'active' ? 'Active' : 'Revoked'), history);
     list.append(item);
   }
   byId('verification-status').append(list);
@@ -326,63 +237,10 @@ async function verify(event) {
   showRegistryResult(result, digest);
 }
 
-function setRegistration(key, name, digest, hint) {
-  registration = { key, digest };
-  byId('registration-file').textContent = name;
-  byId('registration-file-hint').textContent = hint;
-  byId('hash-status').textContent = 'Fingerprint ready.';
-  byId('fingerprint-empty').hidden = true;
-  byId('registration-digest').textContent = digest;
-  byId('registration-digest').hidden = false;
-  updateActions();
-}
-
-byId('sample').addEventListener('click', () => {
-  byId('sample').disabled = true;
-  byId('registration-file').textContent = samples.harbor.name;
-  byId('hash-status').textContent = 'Preparing the fingerprint…';
-  window.setTimeout(() => {
-    setRegistration('harbor', samples.harbor.name, `0x${samples.harbor.digest}`, 'Sample file for this preview');
-    byId('sample').textContent = 'Sample selected';
-  }, 350);
+byId('verify-history').addEventListener('click', () => {
+  selectRecord(selectedVerification);
+  byId('sample-history').open = true;
 });
-
-byId('local-video').addEventListener('change', async (event) => {
-  const file = event.target.files?.[0];
-  if (!file) return;
-  const status = byId('hash-status');
-  status.textContent = `Preparing the fingerprint worker… (${formatBytes(file.size)})`;
-  byId('registration-file').textContent = file.name;
-  byId('registration-file-hint').textContent = 'On this device — never uploaded';
-  byId('fingerprint-empty').hidden = true;
-  byId('registration-digest').hidden = true;
-  byId('registration-history').hidden = true;
-  registration = { key: null, digest: null };
-  updateActions();
-  try {
-    const fingerprint = await fingerprintFile(file, ({ bytesHashed, totalBytes }) => {
-      const percent = totalBytes ? Math.floor((bytesHashed / totalBytes) * 100) : 0;
-      status.textContent = `Computing fingerprint… ${percent}% (${formatBytes(bytesHashed)} / ${formatBytes(totalBytes)})`;
-    });
-    samples.local = { name: file.name, digest: fingerprint.replace(/^0x/, '') };
-    setRegistration('local', file.name, fingerprint, 'On this device — never uploaded');
-  } catch (error) {
-    status.textContent = error?.name === 'AbortError'
-      ? 'Fingerprinting was cancelled. Select the file again to retry.'
-      : 'Could not read the file. Select it again and retry.';
-    byId('registration-file').textContent = 'No video selected';
-    byId('fingerprint-empty').hidden = false;
-  }
-});
-
-byId('register-action').addEventListener('click', () => {
-  const status = byId('register-status');
-  if (!walletConnected) connectWallet(status, 'Review the fingerprint and continue when you’re ready.');
-  else requestTransaction('register', registration.key, status);
-});
-
-byId('registration-history').addEventListener('click', () => selectRecord(registration.key));
-byId('verify-history').addEventListener('click', () => selectRecord(selectedVerification));
 byId('verify-form').addEventListener('submit', verify);
 byId('verify-file').addEventListener('change', () => {
   verificationHash?.abort();
@@ -436,24 +294,6 @@ byId('verify-local').addEventListener('change', async (event) => {
       byId('verify-action').disabled = false;
     }
   }
-});
-
-byId('revoke-action').addEventListener('click', () => {
-  if (!walletConnected) {
-    connectWallet(byId('revoke-status'), 'Review the record before continuing to revocation.');
-    return;
-  }
-  byId('revoke-file').textContent = recordLabel(selectedRecord).split(' · ')[0];
-  dialog.showModal();
-});
-byId('cancel-revoke').addEventListener('click', () => dialog.close());
-byId('confirm-revoke').addEventListener('click', () => {
-  dialog.close();
-  byId('record-title').focus();
-  requestTransaction('revoke', selectedRecord, byId('revoke-status'));
-});
-byId('advance').addEventListener('click', () => {
-  if (transaction?.phase === 'pending' && transaction.manual) completeTransaction();
 });
 
 window.addEventListener('hashchange', () => showPage(true));

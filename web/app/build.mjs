@@ -25,6 +25,11 @@ if (deployment !== null && (
 )) {
   throw new Error('Invalid DOCKPRINT_VERIFICATION_DEPLOYMENT. See web/app/README.md.');
 }
+const deploymentFile = process.env.DOCKPRINT_REGISTRY_DEPLOYMENT_FILE;
+const registrationConfig = deploymentFile
+  ? JSON.parse(await readFile(deploymentFile, 'utf8'))
+  : null;
+const { chainId, address, codeHash, confirmations } = registrationConfig ?? {};
 
 await rm(outDir, { recursive: true, force: true });
 await mkdir(outDir, { recursive: true });
@@ -39,6 +44,16 @@ await build({
   bundle: true,
   format: 'esm',
   define: { DOCKPRINT_VERIFICATION_DEPLOYMENT: JSON.stringify(deployment) },
+  logLevel: 'warning',
+});
+
+await build({
+  entryPoints: [resolve(srcDir, 'registration.js')],
+  outdir: outDir,
+  bundle: true,
+  format: 'esm',
+  external: ['./fingerprint.js', './registry-lookup.js'],
+  define: { DOCKPRINT_REGISTRY_DEPLOYMENT: JSON.stringify({ chainId, address, codeHash, confirmations }) },
   logLevel: 'warning',
 });
 

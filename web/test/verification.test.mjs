@@ -31,6 +31,7 @@ const assets = {
   'styles.css': 'text/css',
   'app.css': 'text/css',
   'preview.js': 'text/javascript',
+  'registration.js': 'text/javascript',
   'fingerprint.js': 'text/javascript',
   'fingerprint.worker.js': 'text/javascript',
   'registry-lookup.js': 'text/javascript',
@@ -38,7 +39,11 @@ const assets = {
 
 function buildApp(config) {
   execFileSync(process.execPath, ['app/build.mjs'], {
-    env: { ...process.env, DOCKPRINT_VERIFICATION_DEPLOYMENT: JSON.stringify(config) },
+    env: {
+      ...process.env,
+      DOCKPRINT_VERIFICATION_DEPLOYMENT: JSON.stringify(config),
+      DOCKPRINT_REGISTRY_DEPLOYMENT_FILE: '',
+    },
   });
 }
 
