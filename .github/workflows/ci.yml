@@ -58,3 +58,27 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npm test
+      - run: npm run build:app
+
+  protocol:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install the pinned review tools
+        run: >-
+          npm install --prefix "$RUNNER_TEMP/protocol-tools" --no-package-lock
+          --ignore-scripts --no-audit --no-fund
+          solc@0.8.30 typescript@5.9.3 ethers@6.15.0
+      - name: Check the protocol proposal
+        run: node packages/protocol/v1/check.cjs "$RUNNER_TEMP/protocol-tools"
+      - name: Check the frontend types
+        run: >-
+          node "$RUNNER_TEMP/protocol-tools/node_modules/typescript/bin/tsc"
+          --noEmit --strict --target es2022 packages/protocol/v1/frontend.ts
