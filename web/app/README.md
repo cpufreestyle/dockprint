@@ -19,6 +19,7 @@ The build writes `web/app/dist/`:
 | File | Source |
 | --- | --- |
 | `index.html`, `preview.js`, `app.css` | `web/app/src/` |
+| `registration.js` | Registration UI, wallet client, and the v1 ABI |
 | `styles.css` | `design/provenance/styles.css` |
 | `fingerprint.js`, `fingerprint.worker.js` | `web/src/`, bundled with esbuild |
 | `registry-lookup.js` | `web/src/registry-lookup.ts` and the v1 ABI, bundled with esbuild |
@@ -62,8 +63,7 @@ metadata stay on the device.
 Results show each publisher and its active or revoked status. The app can
 report absence only after a complete read at a canonical snapshot. An
 unavailable or incomplete read leaves the local digest visible for retry.
-Sample verification, wallet writes and the history screen use demonstration
-records.
+Sample verification, the history screen, and revocation use demonstration records.
 
 ### Configure a verified deployment
 
@@ -94,4 +94,51 @@ Run `npm test --prefix web` after installing Playwright Chromium as described in
 `web/README.md`. The app test uses a loopback JSON-RPC fixture and synthetic
 files to exercise the built page and inspect its requests.
 
+## Register a fingerprint
+
+Before registration, the app shows the locally computed fingerprint, the
+publisher address from an injected [EIP-1193 wallet][eip1193], and the target
+network. After the publisher chooses to register, the wallet request contains
+the digest as calldata and includes standard transaction metadata.
+
+### Configure registration after deployment verification
+
+The default build leaves signing disabled. Once DOCK-11 supplies verified
+deployment evidence and the integration team confirms the wallet transport,
+set `DOCKPRINT_REGISTRY_DEPLOYMENT_FILE` to a JSON file with these public fields
+before running the build again.
+
+| JSON field | Required value |
+| --- | --- |
+| `chainId` | `"0x190"` for ME Network Beta Testnet |
+| `address` | Verified contract address as a 20-byte hexadecimal string |
+| `codeHash` | Verified Keccak-256 hash of the deployed runtime bytecode as a 32-byte hexadecimal string |
+| `confirmations` | Verified confirmation threshold as a positive integer, including the receipt block |
+
+Keep the build input with the deployment evidence. The app checks the wallet
+chain, runtime bytecode and protocol version before requesting a write. It
+confirms only when the receipt is canonical at the configured threshold and
+contains the matching `Registered` event. It displays a submitted transaction
+hash as text. An unresolved write stays disabled in the current tab. Use
+**Check transaction status** for a known hash or inspect wallet activity if
+the wallet returned no hash. Receipt tracking is in memory for the current tab.
+
+Meta Earth's [official EVM SDK documentation][official-sdk], accessed
+2026-12-01, lists chain ID `400` and a plaintext HTTP EVM endpoint.
+[DOCK-2][feasibility] records the read-only probe that returned `0x190`.
+Registration makes its calls through the injected wallet and works with the
+default `connect-src 'none'` policy. Live wallet compatibility and transaction
+receipts await the verified deployment.
+
+### Test registration
+
+Run the registration flow with a synthetic wallet and receipts in Chromium.
+
+```sh
+npm exec --prefix web -- playwright install chromium
+npm run test:registration --prefix web
+```
+
 [feasibility]: ../../deployment/me-testnet-feasibility.md
+[eip1193]: https://eips.ethereum.org/EIPS/eip-1193
+[official-sdk]: https://github.com/openmetaearth/meta-earth-js-sdk#evm-contract-operations-sdkcontract

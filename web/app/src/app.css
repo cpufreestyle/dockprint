@@ -6,6 +6,11 @@
 .local-file { display: block; margin-top: .9rem; font-weight: 700; font-size: .93rem; }
 .local-file input { margin-top: .35rem; font-weight: 400; font-size: .9rem; }
 .local-note { margin-top: .55rem; color: var(--muted); font-size: .85rem; }
+.wallet-review { margin: 1rem 0; }
+.wallet-review dt { font-weight: 700; }
+.wallet-review dd { margin: .25rem 0 .75rem; overflow-wrap: anywhere; }
+.registration-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+#register-status code { display: block; overflow-wrap: anywhere; }
 
 #verify-local-digest, .verification code { overflow-wrap: anywhere; }
 .publisher-records { display: grid; gap: .75rem; padding-left: 1.25rem; }
