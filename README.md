@@ -45,6 +45,7 @@ serve. See [the app notes](web/app/README.md) for the deployment rules.
 - [ADR 0002 — Registry protocol v1 proposal](docs/adr/0002-registry-protocol-v1.md)
 - [ADR 0003 — Deployable web app and same-origin rules](docs/adr/0003-deployable-web-app.md)
 - [ADR 0004 — Record identity and verification links](docs/adr/0004-record-identity.md)
+- [ADR 0005 — Same-origin read-only RPC relay](docs/adr/0005-rpc-relay.md)
 - [Privacy constraints](docs/privacy.md)
 
 [architecture]: docs/adr/0001-provenance-architecture.md

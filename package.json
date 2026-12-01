@@ -7,7 +7,7 @@
     "npm": "^10 || ^11"
   },
   "scripts": {
-    "check": "markdownlint-cli2 \"*.md\" \"docs/**/*.md\" \"web/*.md\" \"web/app/**/*.md\"",
+    "check": "markdownlint-cli2 \"*.md\" \"docs/**/*.md\" \"web/*.md\" \"web/relay/*.md\" \"web/app/**/*.md\"",
     "build:app": "npm --prefix web run build:app"
   },
   "devDependencies": {

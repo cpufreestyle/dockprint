@@ -1,0 +1,4 @@
+# Keep the repository text files in LF. A Windows checkout may use the
+# native end of line in the working tree, but the commit stays LF, so a
+# Mac and a Windows checkout do not rewrite the same lines.
+* text=auto
