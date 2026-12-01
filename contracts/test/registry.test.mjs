@@ -5,27 +5,12 @@ import { Common, Hardfork, Mainnet } from "@ethereumjs/common";
 import { createEVM } from "@ethereumjs/evm";
 import { createAddressFromString } from "@ethereumjs/util";
 import { Interface, MaxUint256, getAddress, getBytes, hexlify, toBeHex } from "ethers";
-import solc from "solc";
+import { buildRegistry } from "../build-registry.mjs";
 
-const contractFile = "contracts/DockprintRegistryV1.sol";
-const interfaceFile = "packages/protocol/v1/IDockprintRegistryV1.sol";
 const readRepoFile = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 const abi = JSON.parse(readRepoFile("packages/protocol/v1/abi.json"));
 const registry = new Interface(abi);
-const compilation = JSON.parse(solc.compile(JSON.stringify({
-  language: "Solidity",
-  sources: {
-    [contractFile]: { content: readRepoFile(contractFile) },
-    [interfaceFile]: { content: readRepoFile(interfaceFile) },
-  },
-  settings: {
-    evmVersion: "paris",
-    outputSelection: { [contractFile]: { DockprintRegistryV1: ["abi", "evm.bytecode.object"] } },
-  },
-})));
-
-assert.deepEqual(compilation.errors ?? [], []);
-const compiled = compilation.contracts[contractFile].DockprintRegistryV1;
+const compiled = buildRegistry();
 
 const publisher = "0x1111111111111111111111111111111111111111";
 const otherPublisher = "0x2222222222222222222222222222222222222222";
@@ -57,11 +42,12 @@ async function fixture() {
   const evm = await createEVM({ common: new Common({ chain: Mainnet, hardfork: Hardfork.Paris }) });
   const deployment = await evm.runCall({
     caller: createAddressFromString(publisher),
-    data: getBytes(`0x${compiled.evm.bytecode.object}`),
+    data: getBytes(compiled.bytecode),
   });
   assert.equal(deployment.execResult.exceptionError, undefined);
   const address = deployment.createdAddress;
   assert.ok(address);
+  assert.equal(hexlify(deployment.execResult.returnValue), compiled.deployedBytecode);
 
   async function call(data, caller, options) {
     const result = await evm.runCall({
@@ -104,7 +90,8 @@ function expectRevert(result, returnData) {
   assert.equal(result.logs?.length ?? 0, 0);
 }
 
-test(`compiles with Solidity ${solc.version()} for Paris and matches the 12-entry v1 ABI`, () => {
+test(`compiles with Solidity ${compiled.compiler} for Paris and matches the 12-entry v1 ABI`, () => {
+  assert.equal(compiled.evmVersion, "paris");
   assert.equal(abi.length, 12);
   assert.deepEqual(compiled.abi, abi);
 });
