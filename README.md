@@ -20,10 +20,11 @@ npm ci --ignore-scripts --no-audit --no-fund
 npm run check
 ```
 
-GitHub Actions runs `check` on Ubuntu 24.04 for pull requests targeting `main`
-and pushes to `main`. The bootstrap check covers repository Markdown. The
-architecture record describes the paths and checks to add as implementation
-lands.
+GitHub Actions runs four jobs on Ubuntu 24.04 for pull requests targeting `main`
+and pushes to `main`. The `check` job lints the repository Markdown, the
+`contracts` job runs the registry suite, the `web` job runs the browser
+fingerprinting suite and builds the deployable app, and the `protocol` job
+runs the protocol proposal checks with the pinned review tools.
 
 ## Web app
 

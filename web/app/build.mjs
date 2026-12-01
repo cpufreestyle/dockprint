@@ -5,7 +5,7 @@
 // worker into the output directory, copies the app sources and reuses the
 // design stylesheet as the base sheet.
 
-import { copyFile, mkdir, rm } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -15,6 +15,15 @@ const webRoot = resolve(here, '..');
 const srcDir = resolve(here, 'src');
 const outDir = resolve(here, 'dist');
 const designStyles = resolve(webRoot, '../design/provenance/styles.css');
+
+const expectedFiles = [
+  'app.css',
+  'fingerprint.js',
+  'fingerprint.worker.js',
+  'index.html',
+  'preview.js',
+  'styles.css',
+];
 
 await rm(outDir, { recursive: true, force: true });
 await mkdir(outDir, { recursive: true });
@@ -35,4 +44,15 @@ for (const file of ['index.html', 'preview.js', 'app.css']) {
 }
 await copyFile(designStyles, resolve(outDir, 'styles.css'));
 
-console.log('Dockprint web app built in web/app/dist');
+const produced = await readdir(outDir);
+const missing = expectedFiles.filter((file) => !produced.includes(file));
+if (missing.length > 0) {
+  throw new Error(`The app build is incomplete: ${missing.join(", ")}`);
+}
+
+const bundle = await readFile(resolve(outDir, 'fingerprint.js'), 'utf8');
+if (!bundle.includes("./fingerprint.worker.js")) {
+  throw new Error("The bundle does not load the worker next to it.");
+}
+
+console.log(`Dockprint web app built in web/app/dist (${expectedFiles.length} files)`);
