@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { Common, Hardfork, Mainnet } from "@ethereumjs/common";
-import { createEVM } from "@ethereumjs/evm";
-import { createAddressFromString } from "@ethereumjs/util";
-import { Interface, MaxUint256, getAddress, getBytes, hexlify, toBeHex } from "ethers";
+import { Interface, MaxUint256, getAddress, hexlify, toBeHex } from "ethers";
 import { buildRegistry } from "../build-registry.mjs";
+import { deployLocalRegistry, localBlock as block } from "../local-registry.mjs";
 
 const readRepoFile = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 const abi = JSON.parse(readRepoFile("packages/protocol/v1/abi.json"));
@@ -23,55 +21,13 @@ const registeredBlock = 850n;
 const revokedAt = registeredAt + 12n;
 const revokedBlock = registeredBlock + 1n;
 
-function block(number, timestamp) {
-  return {
-    header: {
-      number,
-      timestamp,
-      coinbase: createAddressFromString(toBeHex(0, 20)),
-      difficulty: 0n,
-      prevRandao: new Uint8Array(32),
-      gasLimit: 30_000_000n,
-      baseFeePerGas: 0n,
-      getBlobGasPrice: () => undefined,
-    },
-  };
-}
-
-async function fixture() {
-  const evm = await createEVM({ common: new Common({ chain: Mainnet, hardfork: Hardfork.Paris }) });
-  const deployment = await evm.runCall({
-    caller: createAddressFromString(publisher),
-    data: getBytes(compiled.bytecode),
+function fixture() {
+  return deployLocalRegistry({
+    artifact: compiled,
+    deployer: publisher,
+    reader: otherPublisher,
+    initialBlock: block(registeredBlock, registeredAt),
   });
-  assert.equal(deployment.execResult.exceptionError, undefined);
-  const address = deployment.createdAddress;
-  assert.ok(address);
-  assert.equal(hexlify(deployment.execResult.returnValue), compiled.deployedBytecode);
-
-  async function call(data, caller, options) {
-    const result = await evm.runCall({
-      to: address,
-      caller: createAddressFromString(caller),
-      data: getBytes(data),
-      block: block(registeredBlock, registeredAt),
-      gasLimit: 1_000_000n,
-      ...options,
-    });
-    return result.execResult;
-  }
-
-  function send(name, args, caller, options) {
-    return call(registry.encodeFunctionData(name, args), caller, options);
-  }
-
-  async function read(name, args) {
-    const result = await send(name, args, otherPublisher, { isStatic: true });
-    assert.equal(result.exceptionError, undefined);
-    return registry.decodeFunctionResult(name, result.returnValue).toArray(true);
-  }
-
-  return { call, send, read, address: address.toString() };
 }
 
 function expectEvent(result, address, name, args) {

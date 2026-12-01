@@ -1,8 +1,24 @@
 # ME Beta Testnet registry
 
-DOCK-11 is awaiting an approved disposable signer and verified free Hub funds.
-The registry address, deployment receipt, explorer transaction links and live
-read, register and revoke checks are pending.
+The registry lifecycle runs locally with synthetic data. Live deployment and
+smoke checks are deferred until an approved disposable testnet signer and free
+Hub funds are available.
+
+## Run the local smoke check
+
+Run these commands from the repository root with Node.js 22.
+
+```sh
+npm ci --prefix contracts --ignore-scripts --no-audit --no-fund
+node contracts/smoke-registry.mjs
+```
+
+The command deploys the registry artifact to a fresh in-memory Paris EVM. It
+checks the stored runtime bytecode, then reads, registers and revokes the
+SHA-256 digest of `abc` with a synthetic caller. It checks that the original
+registration fields and publisher index survive revocation and that both EVM
+execution results contain the expected events. It exits nonzero on a failed
+check. This run uses no wallet, RPC, public funds or video data.
 
 ## Build and verify the artifact
 
