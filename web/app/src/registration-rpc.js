@@ -19,11 +19,17 @@ const signature = (type, name) => {
   return hash(new TextEncoder().encode(`${name}(${inputs.map((input) => input.type).join(',')})`));
 };
 const registerSelector = `0x${signature('function', 'register').slice(0, 8)}`;
+const revokeSelector = `0x${signature('function', 'revoke').slice(0, 8)}`;
 const versionSelector = `0x${signature('function', 'protocolVersion').slice(0, 8)}`;
-const duplicateSelector = `0x${signature('error', 'AlreadyRegistered').slice(0, 8)}`;
 const registeredTopic = `0x${signature('event', 'Registered')}`;
+const revokedTopic = `0x${signature('event', 'Revoked')}`;
 const versionOne = `0x${'1'.padStart(64, '0')}`;
 const addressWord = (address) => address.slice(2).padStart(64, '0');
+const errorSelector = (name) => `0x${signature('error', name).slice(0, 8)}`;
+const duplicateSelector = errorSelector('AlreadyRegistered');
+const alreadyRevokedSelector = errorSelector('AlreadyRevoked');
+const notFoundSelector = errorSelector('RegistrationNotFound');
+const unauthorizedSelector = errorSelector('UnauthorizedPublisher');
 
 export function registryDeployment(config) {
   const address = normalize(config?.address, addressPattern);
@@ -49,9 +55,31 @@ export async function readRpc(provider, method, params) {
 }
 export const rejected = (error) => error?.code === 4001;
 
-export async function submitRegistration(provider, deployment, request, reviewIsCurrent) {
+export const submitRegistration = (provider, deployment, request, reviewIsCurrent) =>
+  submit(provider, deployment, request, reviewIsCurrent, 'register');
+export const submitRevocation = (provider, deployment, request, reviewIsCurrent) =>
+  submit(provider, deployment, request, reviewIsCurrent, 'revoke');
+
+function preflightError(error, action, publisher, digest) {
+  const raw = typeof error?.data === 'string' ? error.data : error?.data?.originalError?.data;
+  const data = typeof raw === 'string' ? raw.toLowerCase() : '';
+  const recordWords = addressWord(publisher) + digest.slice(2);
+  if (action === 'register' && data === duplicateSelector + recordWords) return 'already-registered';
+  if (action === 'revoke') {
+    if (data === alreadyRevokedSelector + recordWords) return 'already-revoked';
+    if (data === notFoundSelector + recordWords) return 'registration-missing';
+    const caller = data.slice(10, 74);
+    if (/^0{24}[0-9a-f]{40}$/.test(caller) && data === unauthorizedSelector + caller + addressWord(publisher)) {
+      return 'unauthorized';
+    }
+  }
+  return 'preflight-failed';
+}
+
+async function submit(provider, deployment, request, reviewIsCurrent, action) {
   const { publisher, digest } = request;
-  const tx = { from: publisher, to: deployment.address, data: registerSelector + digest.slice(2), value: '0x0' };
+  const calldata = action === 'revoke' ? revokeSelector + addressWord(publisher) : registerSelector;
+  const tx = { from: publisher, to: deployment.address, data: calldata + digest.slice(2), value: '0x0' };
 
   async function checkReview() {
     const accounts = await readRpc(provider, 'eth_accounts');
@@ -77,9 +105,7 @@ export async function submitRegistration(provider, deployment, request, reviewIs
     const changed = await checkReview();
     if (changed) return { kind: changed };
   } catch (error) {
-    const data = typeof error?.data === 'string' ? error.data : error?.data?.originalError?.data;
-    const duplicate = duplicateSelector + addressWord(publisher) + digest.slice(2);
-    return { kind: typeof data === 'string' && data.toLowerCase() === duplicate ? 'already-registered' : 'preflight-failed' };
+    return { kind: preflightError(error, action, publisher, digest) };
   }
 
   if (!reviewIsCurrent()) return { kind: 'review-changed' };
@@ -91,7 +117,12 @@ export async function submitRegistration(provider, deployment, request, reviewIs
   }
 }
 
-export async function observeRegistration(provider, deployment, { publisher, digest }, hash, chainIsCurrent) {
+export const observeRegistration = (provider, deployment, request, hash, chainIsCurrent) =>
+  observe(provider, deployment, request, hash, chainIsCurrent, registeredTopic);
+export const observeRevocation = (provider, deployment, request, hash, chainIsCurrent) =>
+  observe(provider, deployment, request, hash, chainIsCurrent, revokedTopic);
+
+async function observe(provider, deployment, { publisher, digest }, hash, chainIsCurrent, topic) {
   const pending = { kind: 'pending', hash };
   const unknown = { kind: 'unknown', hash };
   try {
@@ -117,7 +148,7 @@ export async function observeRegistration(provider, deployment, { publisher, dig
     const events = receipt.logs.filter((log) =>
       normalize(log?.address, addressPattern) === deployment.address
       && Array.isArray(log.topics) && log.topics.length === 3
-      && normalize(log.topics[0], hashPattern) === registeredTopic
+      && normalize(log.topics[0], hashPattern) === topic
       && normalize(log.topics[1], hashPattern) === `0x${addressWord(publisher)}`
       && normalize(log.topics[2], hashPattern) === digest);
     const event = events[0];
@@ -129,7 +160,7 @@ export async function observeRegistration(provider, deployment, { publisher, dig
         || normalize(event.blockNumber, quantityPattern) !== blockNumber
         || !eventTime || !blockTime || BigInt(eventTime) >= 2n ** 64n
         || BigInt(eventTime) !== BigInt(blockTime)) return unknown;
-    return { kind: 'confirmed', hash };
+    return { kind: 'confirmed', hash, blockNumber: BigInt(blockNumber), blockHash, timestamp: BigInt(eventTime) };
   } catch {
     return unknown;
   }

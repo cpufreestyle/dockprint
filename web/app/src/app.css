@@ -14,3 +14,11 @@
 
 #verify-local-digest, .verification code { overflow-wrap: anywhere; }
 .publisher-records { display: grid; gap: .75rem; padding-left: 1.25rem; }
+.publisher-records a { display: inline-block; margin-top: .25rem; }
+.history-form { display: grid; gap: .55rem; margin-bottom: 1rem; }
+.history-form button { justify-self: start; }
+#live-record-list button code, #live-record-events code, #revoke-status code,
+.sample-history code { overflow-wrap: anywhere; }
+#live-record-events code, #revoke-status code { display: block; }
+.sample-history { margin-top: 1rem; }
+.sample-history .workspace { margin-top: 1rem; }

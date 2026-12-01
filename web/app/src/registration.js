@@ -1,8 +1,7 @@
 import { createFileFingerprinter } from './fingerprint.js';
-import {
-  observeRegistration, readRpc, registryDeployment, rejected, rpc, submitRegistration,
-  testnet, walletAccount, walletChain,
-} from './registration-rpc.js';
+import { observeRegistration, registryDeployment, submitRegistration, testnet } from './registration-rpc.js';
+import { connectWallet, onWalletChange, refreshWallet, wallet } from './wallet.js';
+import './history.js';
 
 const byId = (id) => document.getElementById(id);
 const deployment = registryDeployment(DOCKPRINT_REGISTRY_DEPLOYMENT);
@@ -17,12 +16,6 @@ const check = byId('check-registration');
 const completed = new Set();
 const key = ({ publisher, digest }) => `${publisher}:${digest}`;
 
-let provider;
-let publisher;
-let chain;
-let walletRevision = 0;
-let chainRevision = 0;
-let connecting = false;
 let fingerprinter;
 let selection;
 let digest;
@@ -36,6 +29,11 @@ byId('registration-availability').textContent = deployment
   : 'Registration is unavailable until a verified testnet registry is configured. You can still calculate a fingerprint.';
 
 function render() {
+  const { publisher, chain, connecting } = wallet;
+  walletStatus.textContent = wallet.message || (publisher
+    ? chain !== testnet.chainId ? 'Switch to ME Network Beta Testnet in your wallet.'
+      : 'Wallet connected. Review the fingerprint and publisher before registering.'
+    : '');
   byId('registration-publisher').textContent = publisher ?? 'No wallet connected';
   connect.hidden = Boolean(publisher);
   connect.disabled = connecting;
@@ -48,70 +46,8 @@ function render() {
   check.disabled = checking || chain !== testnet.chainId;
 }
 
-async function refreshWallet() {
-  const revision = ++walletRevision;
-  publisher = undefined;
-  chain = undefined;
-  walletStatus.textContent = 'Checking wallet…';
-  render();
-  try {
-    const accounts = await readRpc(provider, 'eth_accounts');
-    const currentChain = await readRpc(provider, 'eth_chainId');
-    if (revision !== walletRevision) return;
-    publisher = walletAccount(accounts);
-    chain = walletChain(currentChain);
-    walletStatus.textContent = !publisher ? 'Select an account in your wallet to continue.'
-      : chain !== testnet.chainId ? 'Switch to ME Network Beta Testnet in your wallet.'
-        : 'Wallet connected. Review the fingerprint and publisher before registering.';
-  } catch {
-    if (revision !== walletRevision) return;
-    walletStatus.textContent = 'Could not read the wallet. Reconnect to try again.';
-  }
-  render();
-}
-
-function watchWallet(wallet) {
-  wallet.on('accountsChanged', refreshWallet);
-  wallet.on('chainChanged', () => {
-    chainRevision++;
-    void refreshWallet();
-  });
-  wallet.on('connect', refreshWallet);
-  wallet.on('disconnect', () => {
-    chainRevision++;
-    walletRevision++;
-    publisher = undefined;
-    chain = undefined;
-    walletStatus.textContent = 'Wallet disconnected. Reconnect to continue.';
-    render();
-  });
-}
-
-connect.addEventListener('click', async () => {
-  if (connecting) return;
-  if (!provider) {
-    const wallet = window.ethereum;
-    if (typeof wallet?.request !== 'function' || typeof wallet.on !== 'function') {
-      walletStatus.textContent = 'Open Dockprint in a browser with a compatible Ethereum wallet.';
-      return;
-    }
-    provider = wallet;
-    watchWallet(provider);
-  }
-  connecting = true;
-  walletStatus.textContent = 'Approve the connection in your wallet.';
-  render();
-  try {
-    await rpc(provider, 'eth_requestAccounts');
-    await refreshWallet();
-  } catch (error) {
-    walletStatus.textContent = rejected(error)
-      ? 'Wallet connection rejected.' : 'Could not connect to the wallet.';
-  } finally {
-    connecting = false;
-    render();
-  }
-});
+connect.addEventListener('click', connectWallet);
+onWalletChange(render);
 
 fileInput.addEventListener('change', async () => {
   selection?.abort();
@@ -189,6 +125,13 @@ function showAttempt(request, outcome) {
     tx.textContent = `Transaction hash ${hash}`;
     registerStatus.append(tx);
   }
+  if (kind === 'confirmed') {
+    const history = document.createElement('a');
+    history.className = 'text-link';
+    history.href = `#history/${request.digest}/${request.publisher}`;
+    history.textContent = 'View record history';
+    registerStatus.append(history);
+  }
   render();
 }
 
@@ -198,8 +141,8 @@ async function checkReceipt() {
   checking = true;
   render();
   const { request, hash, deadline } = attempt;
-  const revision = chainRevision;
-  const outcome = await observeRegistration(provider, deployment, request, hash, () => revision === chainRevision);
+  const revision = wallet.chainRevision;
+  const outcome = await observeRegistration(wallet.provider, deployment, request, hash, () => revision === wallet.chainRevision);
   checking = false;
   const withinWindow = performance.now() < deadline;
   const expired = !withinWindow && outcome.kind === 'pending';
@@ -211,12 +154,12 @@ async function checkReceipt() {
 
 register.addEventListener('click', async () => {
   if (register.disabled) return;
-  const request = { publisher, digest };
-  const revision = walletRevision;
+  const request = { publisher: wallet.publisher, digest };
+  const revision = wallet.revision;
   const fileReview = selection;
   showAttempt(request, { kind: 'signing' });
-  const outcome = await submitRegistration(provider, deployment, request, () =>
-    revision === walletRevision && fileReview === selection && !byId('register').hidden);
+  const outcome = await submitRegistration(wallet.provider, deployment, request, () =>
+    revision === wallet.revision && fileReview === selection && !byId('register').hidden);
   showAttempt(request, { ...outcome, deadline: performance.now() + 120_000 });
   if (outcome.kind === 'pending') void checkReceipt();
 });
@@ -227,7 +170,7 @@ window.addEventListener('pagehide', () => {
   clearTimeout(timer);
 });
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted && provider) {
+  if (event.persisted && wallet.provider) {
     void refreshWallet();
     if (attempt?.hash) void checkReceipt();
   }

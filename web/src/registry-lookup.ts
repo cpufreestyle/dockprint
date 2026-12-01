@@ -2,7 +2,7 @@ import { keccak_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import abi from '../../packages/protocol/v1/abi.json';
 import type {
-  Address, Digest, EvmHex, LookupResult, Registration, RegistryReader, RegistrySnapshot,
+  Address, Digest, EvmHex, HistoryEvent, LookupResult, Registration, RegistryReader, RegistrySnapshot,
 } from '../../packages/protocol/v1/frontend';
 
 type Deployment = {
@@ -20,15 +20,19 @@ const quantityPattern = /^0x(?:0|[1-9a-f][0-9a-f]*)$/;
 const pageSize = 20n;
 const encodeWord = (value: bigint) => value.toString(16).padStart(64, '0');
 
-function selector(name: string) {
-  const { inputs } = abi.find((entry) => entry.type === 'function' && entry.name === name)!;
+function signatureHash(type: 'function' | 'event', name: string) {
+  const { inputs } = abi.find((entry) => entry.type === type && entry.name === name)!;
   const signature = `${name}(${inputs.map(({ type }) => type).join(',')})`;
-  return bytesToHex(keccak_256(new TextEncoder().encode(signature))).slice(0, 8);
+  return bytesToHex(keccak_256(new TextEncoder().encode(signature)));
 }
 
-const versionSelector = selector('protocolVersion');
-const publishersSelector = selector('getPublishers');
-const registrationSelector = selector('getRegistration');
+const versionSelector = signatureHash('function', 'protocolVersion').slice(0, 8);
+const publishersSelector = signatureHash('function', 'getPublishers').slice(0, 8);
+const registrationSelector = signatureHash('function', 'getRegistration').slice(0, 8);
+const historyTopics = {
+  registered: `0x${signatureHash('event', 'Registered')}`,
+  revoked: `0x${signatureHash('event', 'Revoked')}`,
+};
 const unavailable = (reason: Extract<LookupResult, { kind: 'unavailable' }>['reason']): LookupResult =>
   ({ kind: 'unavailable', reason });
 
@@ -70,19 +74,12 @@ function decodeSnapshot(block: unknown): RegistrySnapshot | undefined {
   return { blockHash: block.hash.toLowerCase() as EvmHex, blockNumber: BigInt(block.number) };
 }
 
-/** Only lookup is wired here. Registry history uses a separate protocol operation. */
-export const lookupRegistration: (
-  digest: string, signal?: AbortSignal,
-) => ReturnType<RegistryReader['lookup']> = async (digest, userSignal) => {
-  const deployment = DOCKPRINT_VERIFICATION_DEPLOYMENT;
-  if (!deployment) return unavailable('unsupported-deployment');
-  if (!/^0x[0-9a-f]{64}$/.test(digest)) return unavailable('incomplete');
-
+function createRpc(deployment: Deployment, userSignal?: AbortSignal) {
   const timeout = AbortSignal.timeout(15_000);
   const signal = userSignal ? AbortSignal.any([userSignal, timeout]) : timeout;
   const rpcUrl = new URL(deployment.rpcPath, location.origin);
   let requestId = 0;
-  async function rpc(method: string, params: unknown[]) {
+  return async (method: string, params: unknown[]) => {
     const id = ++requestId;
     const response = await fetch(rpcUrl, {
       method: 'POST',
@@ -100,7 +97,33 @@ export const lookupRegistration: (
       throw new Error('Registry response unavailable');
     }
     return message.result as unknown;
-  }
+  };
+}
+
+type Rpc = ReturnType<typeof createRpc>;
+const quantity = (value: bigint) => `0x${value.toString(16)}`;
+const isHash = (value: unknown): value is EvmHex => typeof value === 'string' && hashPattern.test(value);
+const isQuantity = (value: unknown): value is EvmHex =>
+  typeof value === 'string' && quantityPattern.test(value);
+
+async function snapshotIsCanonical(rpc: Rpc, snapshot: RegistrySnapshot) {
+  const canonical = decodeSnapshot(await rpc('eth_getBlockByNumber', [quantity(snapshot.blockNumber), false]));
+  return canonical?.blockHash === snapshot.blockHash && canonical.blockNumber === snapshot.blockNumber;
+}
+
+export function matchesVerificationDeployment(chainId: string, address: string, codeHash: string) {
+  const deployment = DOCKPRINT_VERIFICATION_DEPLOYMENT;
+  return deployment?.chainId === chainId && deployment.address.toLowerCase() === address
+    && deployment.codeHash.toLowerCase() === codeHash;
+}
+
+export const lookupRegistration: (
+  digest: string, signal?: AbortSignal,
+) => ReturnType<RegistryReader['lookup']> = async (digest, userSignal) => {
+  const deployment = DOCKPRINT_VERIFICATION_DEPLOYMENT;
+  if (!deployment) return unavailable('unsupported-deployment');
+  if (!/^0x[0-9a-f]{64}$/.test(digest)) return unavailable('incomplete');
+  const rpc = createRpc(deployment, userSignal);
 
   try {
     if (await rpc('eth_chainId', []) !== deployment.chainId) return unavailable('unsupported-deployment');
@@ -148,9 +171,7 @@ export const lookupRegistration: (
       offset += BigInt(words.length);
     } while (offset < total);
 
-    const blockNumber = `0x${snapshot.blockNumber.toString(16)}`;
-    const canonical = decodeSnapshot(await rpc('eth_getBlockByNumber', [blockNumber, false]));
-    if (canonical?.blockHash !== snapshot.blockHash || canonical.blockNumber !== snapshot.blockNumber) {
+    if (!await snapshotIsCanonical(rpc, snapshot)) {
       return unavailable('snapshot-invalidated');
     }
     const [first, ...rest] = records;
@@ -160,3 +181,59 @@ export const lookupRegistration: (
     return unavailable(error instanceof IncompleteRead ? 'incomplete' : 'rpc');
   }
 };
+
+export async function readRecordHistory(
+  record: Registration, snapshot: RegistrySnapshot, signal?: AbortSignal,
+): ReturnType<RegistryReader['history']> {
+  const unavailable = { kind: 'unavailable' } as const;
+  const deployment = DOCKPRINT_VERIFICATION_DEPLOYMENT;
+  if (!deployment) return unavailable;
+  const rpc = createRpc(deployment, signal);
+  const address = deployment.address.toLowerCase();
+
+  async function readEvent(
+    kind: HistoryEvent['kind'], blockNumber: bigint, timestamp: bigint,
+  ): Promise<HistoryEvent> {
+    const block = await rpc('eth_getBlockByNumber', [quantity(blockNumber), false]);
+    const canonical = decodeSnapshot(block);
+    if (!canonical || canonical.blockNumber !== blockNumber || typeof block !== 'object' || block === null
+        || !('timestamp' in block) || !isQuantity(block.timestamp) || BigInt(block.timestamp) !== timestamp) {
+      throw new IncompleteRead();
+    }
+    const { blockHash } = canonical;
+    const topics = [historyTopics[kind], `0x${record.publisher.slice(2).padStart(64, '0')}`, record.digest];
+    const logs = await rpc('eth_getLogs', [{ address, blockHash, topics }]);
+    if (!Array.isArray(logs) || logs.length !== 1) throw new IncompleteRead();
+    const [log] = logs;
+    if (log?.removed !== false || log.address?.toLowerCase() !== address
+        || !isHash(log.blockHash) || log.blockHash.toLowerCase() !== blockHash
+        || log.blockNumber !== quantity(blockNumber) || !isHash(log.transactionHash)
+        || !isQuantity(log.transactionIndex) || !isQuantity(log.logIndex)
+        || !Array.isArray(log.topics) || log.topics.length !== topics.length
+        || topics.some((topic, index) => log.topics[index]?.toLowerCase() !== topic)
+        || log.data?.toLowerCase() !== `0x${encodeWord(timestamp)}`) {
+      throw new IncompleteRead();
+    }
+    return {
+      kind, publisher: record.publisher, digest: record.digest, timestamp, blockNumber, blockHash,
+      transactionHash: log.transactionHash.toLowerCase() as EvmHex,
+      transactionIndex: BigInt(log.transactionIndex), logIndex: BigInt(log.logIndex),
+    };
+  }
+
+  try {
+    if (await rpc('eth_chainId', []) !== deployment.chainId) return unavailable;
+    const events = await Promise.all([
+      readEvent('registered', record.registeredBlock, record.registeredAt),
+      ...(record.status === 'revoked' ? [readEvent('revoked', record.revokedBlock, record.revokedAt)] : []),
+    ]);
+    const [registered, revoked] = events;
+    if (revoked?.blockNumber === registered.blockNumber &&
+        (revoked.blockHash !== registered.blockHash || revoked.transactionIndex < registered.transactionIndex
+          || revoked.logIndex <= registered.logIndex)) return unavailable;
+    if (!await snapshotIsCanonical(rpc, snapshot)) return unavailable;
+    return { kind: 'complete', events };
+  } catch {
+    return unavailable;
+  }
+}

@@ -14,10 +14,15 @@ const alternate = `0x${'22'.repeat(20)}`;
 const address = `0x${'33'.repeat(20)}`;
 const hash = `0x${'44'.repeat(32)}`;
 const blockHash = `0x${'55'.repeat(32)}`;
+const registrationBlockHash = `0x${'66'.repeat(32)}`;
+const registrationHash = `0x${'77'.repeat(32)}`;
+const codeHash = '0x07ad118d6cc8642c86c03827f276d8b791a65e5c99a3845faf186be720a1455d';
 const digest = '0xba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
 const data = `0xe1fa8e84${digest.slice(2)}`;
 const word = (value) => `0x${value.padStart(64, '0')}`;
 const topic = '0xda6a430124501d8a702d221b2309e7b75549c58f0d6b647b4dbf659d9a2647a1';
+const revokedTopic = '0x1ca9c43de7d16e40f0f81485e4c96447bf4737a4bd8fd05787b04880167ee79c';
+const rpcPath = '/history-rpc';
 const file = { name: 'private-name.mp4', mimeType: 'video/mp4', buffer: Buffer.from('abc') };
 const tx = { from: publisher, to: address, data, value: '0x0', chainId: '0x190' };
 const receipt = {
@@ -27,6 +32,9 @@ const receipt = {
     topics: [topic, word(publisher.slice(2)), digest],
   }],
 };
+const recordWords = word(publisher.slice(2)).slice(2) + digest.slice(2);
+const revokeTx = { ...tx, data: '0x88e62721' + recordWords };
+const revokedReceipt = { ...receipt, logs: [{ ...receipt.logs[0], topics: [revokedTopic, word(publisher.slice(2)), digest] }] };
 
 async function installWallet(page) {
   await page.addInitScript(({ publisher, hash, blockHash, wordOne }) => {
@@ -70,25 +78,29 @@ test('Chromium registration with an injected mock wallet', { timeout: 120_000 },
   const configPath = join(fixture, 'deployment.json');
   await writeFile(configPath, JSON.stringify({
     chainId: '0x190', address, confirmations: 2,
-    codeHash: '0x07ad118d6cc8642c86c03827f276d8b791a65e5c99a3845faf186be720a1455d',
+    codeHash,
   }));
   t.after(async () => {
     await rm(configPath);
     await rmdir(fixture);
   });
   const app = new URL('../app/', import.meta.url);
-  const buildApp = (deploymentFile = '') => execFileSync(process.execPath, [fileURLToPath(new URL('build.mjs', app))], {
+  const buildApp = (deploymentFile = '', verification = null) => execFileSync(process.execPath, [fileURLToPath(new URL('build.mjs', app))], {
     env: {
       ...process.env,
       DOCKPRINT_REGISTRY_DEPLOYMENT_FILE: deploymentFile,
-      DOCKPRINT_VERIFICATION_DEPLOYMENT: 'null',
+      DOCKPRINT_VERIFICATION_DEPLOYMENT: JSON.stringify(verification),
     },
   });
   const assets = new Map();
+  const historyAssets = new Map();
   let configuredBundle;
   try {
-    buildApp(configPath);
+    buildApp(configPath, { rpcPath, chainId: '0x190', address, codeHash, blockTag: 'finalized' });
     configuredBundle = await readFile(new URL('dist/registration.js', app));
+    for (const asset of ['index.html', 'registry-lookup.js']) {
+      historyAssets.set(asset, await readFile(new URL(`dist/${asset}`, app)));
+    }
   } finally {
     buildApp();
   }
@@ -101,17 +113,79 @@ test('Chromium registration with an injected mock wallet', { timeout: 120_000 },
   const pages = [];
   const requests = [];
   const unexpected = [];
-  const server = createServer((request, response) => {
+  const registrationBlock = { hash: registrationBlockHash, number: '0x10', timestamp: '0x50' };
+  const revokedBlock = { hash: blockHash, number: '0x11', timestamp: '0x60' };
+  let historyRevoked = false;
+  let historyRevocationHash = hash;
+  let duplicateHistory = false;
+  function historyRpc(method, params) {
+    const block = historyRevoked ? revokedBlock : registrationBlock;
+    const pinned = { blockHash: block.hash, requireCanonical: true };
+    switch (method) {
+      case 'eth_chainId': return '0x190';
+      case 'eth_getBlockByNumber':
+        assert.equal(params[1], false);
+        assert.ok(['finalized', '0x10', '0x11'].includes(params[0]));
+        return params[0] === 'finalized' ? block : params[0] === '0x10' ? registrationBlock : revokedBlock;
+      case 'eth_getCode':
+        assert.deepEqual(params, [address, pinned]);
+        return '0x6000';
+      case 'eth_call': {
+        const [{ to, data }, reference] = params;
+        assert.equal(to, address);
+        assert.deepEqual(reference, pinned);
+        if (data === '0x2ae9c600') return word('1');
+        const words = data.startsWith('0xecf85d07')
+          ? ['40', '1', '1', publisher.slice(2)]
+          : historyRevoked ? ['2', '50', '60', '10', '11'] : ['1', '50', '0', '10', '0'];
+        const expected = data.startsWith('0xecf85d07')
+          ? '0xecf85d07' + digest.slice(2) + word('0').slice(2) + word('14').slice(2)
+          : '0x349d60ca' + recordWords;
+        assert.equal(data, expected);
+        return '0x' + words.map((field) => word(field).slice(2)).join('');
+      }
+      case 'eth_getLogs': {
+        const [filter] = params;
+        const registered = filter.topics[0] === topic;
+        const event = registered ? {
+          ...receipt.logs[0], transactionHash: registrationHash, blockHash: registrationBlockHash,
+          blockNumber: '0x10', data: word('50'),
+        } : { ...revokedReceipt.logs[0], transactionHash: historyRevocationHash };
+        assert.deepEqual(filter, { address, blockHash: event.blockHash, topics: event.topics });
+        const log = { ...event, removed: false, transactionIndex: '0x0', logIndex: '0x0' };
+        return duplicateHistory ? [log, log] : [log];
+      }
+      default: throw new Error('Unexpected history RPC: ' + method);
+    }
+  }
+  const server = createServer(async (request, response) => {
+    if (request.method === 'POST' && request.url === rpcPath) {
+      try {
+        const chunks = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const body = Buffer.concat(chunks).toString('utf8');
+        assert.doesNotMatch(body, /private-name\.mp4|"abc"/);
+        const { jsonrpc, id, method, params } = JSON.parse(body);
+        assert.equal(jsonrpc, '2.0');
+        const result = historyRpc(method, params);
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc, id, result }));
+      } catch (error) {
+        unexpected.push(error.message);
+        response.writeHead(500).end();
+      }
+      return;
+    }
     requests.push([request.method, request.url]);
     const [, mode, name = ''] = request.url.split('/');
     const asset = name || 'index.html';
-    if (request.method !== 'GET' || !['configured', 'default'].includes(mode) || !assets.has(asset)) {
+    if (request.method !== 'GET' || !['configured', 'default', 'history', 'read-only'].includes(mode) || !assets.has(asset)) {
       unexpected.push(request.url);
       response.writeHead(404).end();
       return;
     }
     const mime = asset.endsWith('.js') ? 'text/javascript' : asset.endsWith('.css') ? 'text/css' : 'text/html';
-    const body = mode === 'configured' && asset === 'registration.js' ? configuredBundle : assets.get(asset);
+    const body = ['configured', 'history'].includes(mode) && asset === 'registration.js' ? configuredBundle
+      : (['history', 'read-only'].includes(mode) && historyAssets.get(asset)) || assets.get(asset);
     response.writeHead(200, { 'Content-Type': mime }).end(body);
   });
   server.listen(0, '127.0.0.1');
@@ -127,6 +201,7 @@ test('Chromium registration with an injected mock wallet', { timeout: 120_000 },
     pages.push(page);
     page.on('pageerror', (error) => unexpected.push(error.message));
     page.on('request', (request) => {
+      if (['history', 'read-only'].includes(mode) && request.method() === 'POST' && request.url() === origin + rpcPath) return;
       if (!request.url().startsWith(origin + '/') || request.postData() !== null) unexpected.push(request.url());
     });
     await page.addInitScript(() => {
@@ -279,6 +354,160 @@ test('Chromium registration with an injected mock wallet', { timeout: 120_000 },
     await page.waitForFunction(() => !document.querySelector('#check-registration').disabled);
     await status('Transaction outcome unknown');
     assert.equal(await register.isDisabled(), true);
+    assert.equal((await calls('eth_sendTransaction')).length, 1);
+  });
+
+  async function openHistory(mode = 'history') {
+    historyRevoked = false;
+    historyRevocationHash = hash;
+    duplicateHistory = false;
+    const { page, calls } = await open(mode);
+    await page.getByRole('link', { name: 'History', exact: true }).click();
+    await page.getByLabel('SHA-256 fingerprint').fill(digest);
+    await page.getByRole('button', { name: 'Find records' }).click();
+    await page.getByText(publisher, { exact: true }).and(page.locator('#live-record-publisher')).waitFor();
+    const revoke = page.locator('#revoke-action');
+    const connect = page.locator('#history-connect');
+    const confirm = page.getByRole('button', { name: 'Confirm revocation' });
+    const status = (title) => page.locator('#revoke-status').getByText(title, { exact: true }).waitFor();
+    const evidence = page.locator('#live-record-events');
+    return { page, calls, revoke, connect, confirm, status, evidence };
+  }
+
+  await t.test('read-only history is available without enabling wallet writes', async () => {
+    const { page, calls, connect, revoke, evidence } = await openHistory('read-only');
+    await evidence.getByText('Transaction hash ' + registrationHash).waitFor();
+    await page.getByText(/Revocation requires matching verified registry/).waitFor();
+    assert.equal(await connect.isVisible(), false);
+    assert.equal(await revoke.isVisible(), false);
+    assert.deepEqual(await calls(), []);
+  });
+
+  await t.test('history exposes revocation only to the active publisher on the target chain', async () => {
+    const { page, calls, connect, revoke, confirm, evidence } = await openHistory();
+    await evidence.getByText('Transaction hash ' + registrationHash).waitFor();
+    assert.equal(await revoke.isVisible(), false);
+    await page.evaluate((alternate) => { window.ethereum.account = alternate; }, alternate);
+    await connect.click();
+    await page.getByText('Switch to the registering publisher’s account to revoke.').waitFor();
+    await revoke.dispatchEvent('click');
+    assert.equal(await confirm.isVisible(), false);
+    await page.evaluate((publisher) => {
+      window.ethereum.account = publisher;
+      window.ethereum.chain = '0x1';
+      window.ethereum.emit('chainChanged');
+    }, publisher);
+    await page.getByText('Switch to ME Network Beta Testnet in your wallet.', { exact: true })
+      .and(page.locator('#history-wallet-status')).waitFor();
+    assert.equal(await revoke.isVisible(), false);
+    await page.evaluate(() => {
+      window.ethereum.chain = '0x190';
+      window.ethereum.emit('chainChanged');
+    });
+    await revoke.click();
+    await confirm.waitFor();
+    await page.locator('#revoke-dialog').getByText(publisher, { exact: true }).waitFor();
+    await page.locator('#revoke-dialog').getByText(digest, { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await confirm.isVisible(), false);
+    assert.equal(await revoke.evaluate((button) => button === document.activeElement), true);
+    assert.deepEqual(await calls('eth_sendTransaction'), []);
+  });
+
+  await t.test('a wallet account change during revocation preflight prevents signing', async () => {
+    const { page, calls, connect, revoke, confirm, status } = await openHistory();
+    await connect.click();
+    await page.evaluate(() => { window.ethereum.holdCode = true; });
+    await revoke.click();
+    await confirm.click();
+    await page.waitForFunction(() => Boolean(window.ethereum.releaseCode));
+    await page.evaluate((alternate) => {
+      window.ethereum.account = alternate;
+      window.ethereum.emit('accountsChanged');
+      window.ethereum.releaseCode();
+    }, alternate);
+    await status('Revocation review changed');
+    assert.deepEqual(await calls('eth_sendTransaction'), []);
+    assert.equal(await revoke.isVisible(), false);
+  });
+
+  await t.test('wallet rejection preserves the active record and stale repeated revocation is blocked', async () => {
+    const { page, calls, connect, revoke, confirm, status, evidence } = await openHistory();
+    await connect.click();
+    await page.evaluate(() => { window.ethereum.sendError = 4001; });
+    await revoke.click();
+    await confirm.click();
+    await status('Wallet request rejected');
+    assert.equal(await evidence.getByText('Revoked', { exact: true }).count(), 0);
+    await page.evaluate((revertData) => Object.assign(window.ethereum, { sendError: null, revertData }),
+      '0xb19c4fcf' + recordWords);
+    await revoke.click();
+    await confirm.click();
+    await status('Registration already revoked');
+    await page.getByText('Looking up registrations…', { exact: true }).waitFor({ state: 'hidden' });
+    assert.equal(await revoke.isVisible(), false);
+    await revoke.dispatchEvent('click');
+    assert.equal(await confirm.isVisible(), false);
+    assert.deepEqual((await calls('eth_sendTransaction')).map(({ params }) => params[0]), [revokeTx]);
+  });
+
+  await t.test('only a canonical confirmed revocation updates the timeline, and both network events survive reload', async () => {
+    const { page, calls, connect, revoke, confirm, status, evidence } = await openHistory();
+    await connect.click();
+    await revoke.click();
+    await confirm.click();
+    await status('Revocation pending');
+    await page.evaluate((receipt) => { window.ethereum.receipt = receipt; }, revokedReceipt);
+    const check = page.locator('#check-revocation');
+    await check.click();
+    await status('Revocation pending');
+    assert.equal(await evidence.getByText('Revoked', { exact: true }).count(), 0);
+    await page.evaluate((receipt) => Object.assign(window.ethereum, { head: '0x12', receipt }), receipt);
+    await check.click();
+    await status('Revocation outcome unknown');
+    assert.equal(await evidence.getByText('Revoked', { exact: true }).count(), 0);
+    await page.evaluate((receipt) => { window.ethereum.receipt = receipt; }, revokedReceipt);
+    await check.click();
+    await status('Revocation confirmed');
+    await evidence.getByText('Revoked · confirmed in wallet', { exact: true }).waitFor();
+    assert.equal(await revoke.isVisible(), false);
+    historyRevoked = true;
+    await page.reload();
+    await evidence.getByText('Transaction hash ' + hash).waitFor();
+    assert.deepEqual(await evidence.locator('strong').allTextContents(), ['Registered', 'Revoked']);
+    assert.deepEqual(await evidence.getByText(/Transaction hash/).allTextContents(),
+      ['Transaction hash ' + registrationHash, 'Transaction hash ' + hash]);
+    assert.equal(await revoke.isVisible(), false);
+    assert.deepEqual(await calls('eth_sendTransaction'), []);
+  });
+
+  await t.test('real verification links to publisher history and incomplete event evidence preserves record metadata', async () => {
+    const { page, evidence } = await openHistory();
+    duplicateHistory = true;
+    await page.getByRole('link', { name: 'Verify', exact: true }).click();
+    await page.locator('#verify-local').setInputFiles(file);
+    await page.getByText('Fingerprint ready.', { exact: true }).and(page.locator('#verify-hash-status')).waitFor();
+    await page.getByRole('button', { name: 'Verify video' }).click();
+    await page.getByRole('link', { name: 'View record history for ' + publisher }).click();
+    await page.getByText(/Canonical event evidence is unavailable/).waitFor();
+    assert.deepEqual(await evidence.locator('strong').allTextContents(), ['Registered']);
+    assert.equal(await evidence.getByText(/Transaction hash/).count(), 0);
+    assert.match(await evidence.innerText(), /Block 16/);
+  });
+
+  await t.test('a refreshed canonical record reconciles a revocation with a different transaction hash', async () => {
+    const { page, calls, connect, revoke, confirm, status, evidence } = await openHistory();
+    await connect.click();
+    await revoke.click();
+    await confirm.click();
+    await status('Revocation pending');
+    historyRevoked = true;
+    historyRevocationHash = '0x' + 'aa'.repeat(32);
+    await page.getByRole('button', { name: 'Find records' }).click();
+    await status('Revocation found in registry');
+    await evidence.getByText('Transaction hash ' + historyRevocationHash).waitFor();
+    assert.equal(await page.locator('#check-revocation').isVisible(), false);
+    assert.equal(await revoke.isVisible(), false);
     assert.equal((await calls('eth_sendTransaction')).length, 1);
   });
 

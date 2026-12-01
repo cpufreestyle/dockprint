@@ -83,7 +83,7 @@
       <header class="intro">
         <p class="eyebrow">Fingerprint registry</p>
         <h1 id="verify-title" tabindex="-1">Verify a video</h1>
-        <p>Check a local video against the sample registry. You don’t need a wallet.</p>
+        <p>Check a local video against the fingerprint registry. You don’t need a wallet.</p>
       </header>
       <div class="workspace">
         <form class="surface form" id="verify-form">
@@ -124,30 +124,60 @@
       <header class="intro">
         <p class="eyebrow">Fingerprint registry</p>
         <h1 id="history-title" tabindex="-1">Registration history</h1>
-        <p>Inspect sample registrations and revocations.</p>
+        <p>Find a fingerprint’s registration and revocation history by publisher.</p>
       </header>
       <div class="workspace">
         <section class="surface records" aria-labelledby="records-title">
-          <header><h2 id="records-title">Records</h2><p>File labels are for this preview. The record is identified by its fingerprint.</p></header>
-          <div id="record-list"></div>
+          <header><h2 id="records-title">Find registrations</h2></header>
+          <form id="history-form" class="history-form">
+            <label for="history-digest">SHA-256 fingerprint</label>
+            <input id="history-digest" required pattern="(0[xX])?[0-9a-fA-F]{64}" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <button type="submit" class="button primary">Find records</button>
+          </form>
+          <p id="history-status" role="status"></p>
+          <div id="live-record-list"></div>
         </section>
-        <section class="surface record-detail" aria-labelledby="record-title">
-          <p class="eyebrow">Record details</p>
-          <h2 id="record-title" tabindex="-1"></h2>
-          <p id="record-state"></p>
-          <code id="record-digest"></code>
+        <section class="surface record-detail" id="live-record" aria-labelledby="live-record-title" hidden>
+          <h2 id="live-record-title" tabindex="-1">Record details</h2>
+          <dl class="wallet-review">
+            <dt>Publisher</dt><dd><code id="live-record-publisher"></code></dd>
+            <dt>Fingerprint</dt><dd><code id="live-record-digest"></code></dd>
+          </dl>
+          <p id="live-record-state"></p>
           <h3>Activity</h3>
-          <ol class="timeline" id="record-events"></ol>
-          <button type="button" class="button danger" id="revoke-action">Revoke registration</button>
+          <ol class="timeline" id="live-record-events"></ol>
+          <p id="history-evidence-status" role="status"></p>
+          <div class="registration-actions">
+            <button type="button" class="button outline" id="history-connect" hidden>Connect wallet</button>
+            <button type="button" class="button danger" id="revoke-action" hidden>Revoke registration</button>
+            <button type="button" class="button outline" id="check-revocation" hidden>Check revocation status</button>
+          </div>
+          <p class="local-note" id="history-wallet-status" role="status"></p>
           <div id="revoke-status" class="notice" role="status" aria-atomic="true"></div>
         </section>
       </div>
+      <details class="surface sample-history" id="sample-history">
+        <summary>Sample record history</summary>
+        <div class="workspace">
+          <div id="record-list" aria-label="Sample records"></div>
+          <section aria-labelledby="record-title">
+            <h2 id="record-title"></h2>
+            <p id="record-state"></p>
+            <code id="record-digest"></code>
+            <ol class="timeline" id="record-events"></ol>
+          </section>
+        </div>
+      </details>
     </section>
 
     <dialog id="revoke-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-copy">
       <h2 id="dialog-title">Revoke this registration?</h2>
       <p id="dialog-copy">Revocation marks this fingerprint’s registration as revoked. The original registration and revocation will remain in history.</p>
-      <p class="dialog-file" id="revoke-file"></p>
+      <dl class="wallet-review">
+        <dt>Publisher</dt><dd><code id="revoke-publisher"></code></dd>
+        <dt>Fingerprint</dt><dd><code id="revoke-digest"></code></dd>
+        <dt>Target network</dt><dd id="revoke-network"></dd>
+      </dl>
       <div class="dialog-actions">
         <button type="button" class="button outline" id="cancel-revoke" autofocus>Cancel</button>
         <button type="button" class="button danger" id="confirm-revoke">Confirm revocation</button>
@@ -160,24 +190,12 @@
         <div><h2>Fingerprint provenance</h2><p>A matching fingerprint links the exact file bytes to a registry record. A record does not establish authorship or copyright ownership.</p></div>
       </div>
       <details class="scenarios">
-        <summary>Preview scenarios</summary>
-        <p>Simulate verification and revocation. Sample records reset on reload.</p>
+        <summary>Sample verification settings</summary>
         <div class="scenario-fields">
-          <label for="transaction-mode">Sample revocation outcome
-            <select id="transaction-mode">
-              <option value="success">Confirm transaction</option>
-              <option value="pending">Keep transaction pending</option>
-              <option value="rejected">Reject wallet request</option>
-              <option value="network">Wrong wallet network</option>
-              <option value="rpc">Registry connection unavailable</option>
-            </select>
-          </label>
           <label for="verify-mode">Sample verification availability
             <select id="verify-mode"><option value="available">Registry available</option><option value="rpc">Registry connection unavailable</option></select>
           </label>
-          <button type="button" class="button outline" id="advance" disabled>Confirm pending transaction</button>
         </div>
-        <p id="scenario-status" role="status"></p>
       </details>
     </footer>
   </main>

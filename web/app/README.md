@@ -19,7 +19,7 @@ The build writes `web/app/dist/`:
 | File | Source |
 | --- | --- |
 | `index.html`, `preview.js`, `app.css` | `web/app/src/` |
-| `registration.js` | Registration UI, wallet client, and the v1 ABI |
+| `registration.js` | Registration and history UI, shared wallet client, and the v1 ABI |
 | `styles.css` | `design/provenance/styles.css` |
 | `fingerprint.js`, `fingerprint.worker.js` | `web/src/`, bundled with esbuild |
 | `registry-lookup.js` | `web/src/registry-lookup.ts` and the v1 ABI, bundled with esbuild |
@@ -63,7 +63,7 @@ metadata stay on the device.
 Results show each publisher and its active or revoked status. The app can
 report absence only after a complete read at a canonical snapshot. An
 unavailable or incomplete read leaves the local digest visible for retry.
-Sample verification, the history screen, and revocation use demonstration records.
+Sample verification and sample record history use demonstration records.
 
 ### Configure a verified deployment
 
@@ -130,9 +130,36 @@ Registration makes its calls through the injected wallet and works with the
 default `connect-src 'none'` policy. Live wallet compatibility and transaction
 receipts await the verified deployment.
 
-### Test registration
+## Inspect history and revoke a registration
 
-Run the registration flow with a synthetic wallet and receipts in Chromium.
+Enter a SHA-256 fingerprint in **History**, select a publisher address in a
+verification result, or follow the history link after registration. History
+shows the publisher, status, and stored registration and revocation activity at
+the selected registry snapshot. It includes transaction and block hashes
+when the canonical event logs agree with the stored record.
+
+The read-only RPC also needs `eth_getLogs` filtered by block hash, registry
+address, and indexed topics. If the event evidence is unavailable or
+inconsistent, the page keeps the stored activity and the snapshot status
+visible. Confirm this RPC support when integrating a verified testnet registry.
+
+Revocation requires the read-only and wallet configurations to agree on chain,
+registry address, and runtime bytecode hash. The active record’s publisher can
+review the fingerprint, publisher address and network, then confirm the
+transaction in their wallet. The client checks the current wallet and
+simulates the revocation before signing. An already-revoked record stays in
+history and cannot prompt another write.
+
+While a revocation is unresolved, Dockprint keeps it disabled for that record
+in the current tab. Check the transaction by hash or refresh the record to
+reconcile a finalized revocation. A canonical wallet receipt can confirm
+before the read-only snapshot catches up. The page shows both observations
+and keeps the original registration visible.
+
+### Test wallet flows
+
+Run registration, history, and revocation with a synthetic wallet, receipts,
+and loopback RPC in Chromium.
 
 ```sh
 npm exec --prefix web -- playwright install chromium

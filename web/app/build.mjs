@@ -52,7 +52,7 @@ await build({
   outdir: outDir,
   bundle: true,
   format: 'esm',
-  external: ['./fingerprint.js'],
+  external: ['./fingerprint.js', './registry-lookup.js'],
   define: { DOCKPRINT_REGISTRY_DEPLOYMENT: JSON.stringify({ chainId, address, codeHash, confirmations }) },
   logLevel: 'warning',
 });
