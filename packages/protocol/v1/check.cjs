@@ -92,3 +92,58 @@ for (const [name, args] of [
   assert.deepEqual([...parsed.args], args);
 }
 console.log("PASS two indexed event layouts and five custom-error payloads");
+
+const { createRecordIdentity } = require("./record-identity.cjs");
+const identity = createRecordIdentity(requireTool("ethers"));
+
+const recordRef = {
+  scheme: "v1",
+  chainId: 400n,
+  registry: publisher,
+  publisher: otherPublisher,
+  digest,
+};
+const recordKey =
+  "0x810df223daef9e36a59527eb2e3b429c493c816ad2efb7380493264af80398b5";
+const recordUri =
+  `dockprint://v1/record/400/${publisher}/${otherPublisher}/${digest}/${recordKey}`;
+
+assert.equal(identity.deriveKey(recordRef), recordKey);
+assert.equal(identity.buildUri(recordRef), recordUri);
+assert.deepEqual(identity.parseUri(recordUri), { ref: recordRef, key: recordKey });
+assert.deepEqual(identity.verifyUri(recordUri), {
+  ok: true,
+  link: { uri: recordUri, ref: recordRef, key: recordKey },
+});
+assert.equal(
+  identity.deriveKey({ ...recordRef, chainId: 401n }) === recordKey,
+  false,
+);
+assert.equal(
+  identity.deriveKey({ ...recordRef, registry: otherPublisher }) === recordKey,
+  false,
+);
+assert.equal(
+  identity.deriveKey({
+    ...recordRef,
+    registry: `0x${publisher.slice(2).toUpperCase()}`,
+  }),
+  recordKey,
+);
+console.log("PASS record identity key derivation, URI round-trip and address casing");
+
+const tamperedUri = recordUri.replace(digest, leadingZeroDigest);
+assert.deepEqual(identity.verifyUri(tamperedUri), {
+  ok: false,
+  problem: "key-mismatch",
+});
+assert.deepEqual(
+  identity.verifyUri(recordUri.replace("v1/record", "v0.1/record")),
+  { ok: false, problem: "unsupported-scheme" },
+);
+assert.deepEqual(identity.verifyUri("dockprint://v1/record/400"), {
+  ok: false,
+  problem: "malformed",
+});
+assert.equal(identity.parseUri(recordUri.replace("v1/record", "v0.1/record")), null);
+console.log("PASS tampered, unsupported and malformed link rejection");
