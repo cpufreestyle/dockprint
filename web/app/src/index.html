@@ -19,7 +19,7 @@
         <a href="#verify">Verify</a>
         <a href="#history">History</a>
       </nav>
-      <span class="preview-label">Design preview · real local hashing</span>
+      <span class="preview-label">Register and history use sample data</span>
     </div>
   </header>
 
@@ -79,25 +79,26 @@
       <div class="workspace">
         <form class="surface form" id="verify-form">
           <h2>Compare a fingerprint</h2>
-          <label for="verify-file">Sample video</label>
+          <label class="local-file" for="verify-local">Choose a video on this device
+            <input type="file" id="verify-local" accept="video/*,.bin,.dat,.mp4,.mov,.webm,.mkv">
+          </label>
+          <p class="file-progress" id="verify-hash-status" role="status"></p>
+          <code id="verify-local-digest" hidden></code>
+          <label for="verify-file">Or try a sample video</label>
           <select id="verify-file" aria-describedby="verify-file-help">
-            <option value="" selected disabled>Choose a sample video</option>
+            <option value="" selected>Choose a sample video</option>
             <option value="harbor">harbor-cut.mp4</option>
             <option value="tide">tide-lines.mp4</option>
             <option value="pier">pier-timelapse.mp4</option>
             <option value="breakwater">breakwater.mp4</option>
           </select>
-          <small id="verify-file-help">The preview uses samples. In Dockprint, hashing happens on your device.</small>
-          <label class="local-file" for="verify-local">Or choose a file on this device
-            <input type="file" id="verify-local" accept="video/*,.bin,.dat,.mp4,.mov,.webm,.mkv">
-          </label>
-          <p class="file-progress" id="verify-hash-status" role="status"></p>
-          <code id="verify-local-digest" hidden></code>
+          <small id="verify-file-help">Samples use demonstration records.</small>
           <label for="expected">Expected fingerprint <span class="optional">Optional</span></label>
           <input id="expected" aria-describedby="expected-help expected-error" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste a SHA-256 fingerprint">
           <small id="expected-help">Use the 64 hexadecimal characters shared by the publisher.</small>
           <small id="expected-error" class="input-error" hidden>Enter 64 hexadecimal characters (0–9 or a–f).</small>
-          <button type="submit" class="button primary">Verify video</button>
+          <small>Verify sends the SHA-256 fingerprint to the configured registry provider. The video stays on your device.</small>
+          <button type="submit" class="button primary" id="verify-action">Verify video</button>
         </form>
         <section class="surface verification" aria-label="Verification result">
           <p class="eyebrow">Verification result</p>
@@ -105,8 +106,7 @@
             <h2>Ready to verify</h2>
             <p>Choose a video to compare its fingerprint with registry records.</p>
           </div>
-          <a class="text-link" id="verify-history" href="#history" hidden>View record history</a>
-          <p class="local-note">The registry in this deployment is the local sample dataset. Live ME Network testnet lookups are not available from a browser page yet, so a real file usually has no record here.</p>
+          <a class="text-link" id="verify-history" href="#history" hidden>View sample record history</a>
         </section>
       </div>
     </section>
@@ -163,7 +163,7 @@
               <option value="rpc">Registry connection unavailable</option>
             </select>
           </label>
-          <label for="verify-mode">Verification availability
+          <label for="verify-mode">Sample verification availability
             <select id="verify-mode"><option value="available">Registry available</option><option value="rpc">Registry connection unavailable</option></select>
           </label>
           <button type="button" class="button outline" id="advance" disabled>Confirm pending transaction</button>

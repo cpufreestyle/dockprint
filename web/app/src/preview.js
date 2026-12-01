@@ -1,6 +1,7 @@
 'use strict';
 
 import { createFileFingerprinter } from './fingerprint.js';
+import { lookupRegistration } from './registry-lookup.js';
 
 const byId = (id) => document.getElementById(id);
 const samples = {
@@ -19,30 +20,40 @@ let selectedRecord = 'tide';
 let selectedVerification;
 let registration = { key: null, digest: null };
 let localVerification;
+let verificationHash;
+let verificationLookup;
 let walletConnected = false;
 let transaction;
 
-let fingerprinterPromise;
 let activeController;
 
-function getFingerprinter() {
-  if (!fingerprinterPromise) {
-    fingerprinterPromise = createFileFingerprinter().catch((error) => {
+function createHasher(preload = false) {
+  let fingerprinterPromise;
+  function getFingerprinter() {
+    fingerprinterPromise ??= createFileFingerprinter().catch((error) => {
       fingerprinterPromise = undefined;
       throw error;
     });
+    return fingerprinterPromise;
   }
-  return fingerprinterPromise;
+  if (preload) getFingerprinter().catch(() => {});
+  return async (file, signal, onProgress) => {
+    const fingerprinter = await getFingerprinter();
+    return fingerprinter.hashFile(file, { signal, onProgress });
+  };
 }
 
+const hashRegistrationFile = createHasher();
+const hashVerificationFile = createHasher(true);
+
 async function fingerprintFile(file, onProgress) {
-  const fingerprinter = await getFingerprinter();
+  activeController?.abort();
   const controller = new AbortController();
   activeController = controller;
   try {
-    return await fingerprinter.hashFile(file, { signal: controller.signal, onProgress });
+    return await hashRegistrationFile(file, controller.signal, onProgress);
   } finally {
-    activeController = undefined;
+    if (activeController === controller) activeController = undefined;
   }
 }
 
@@ -216,61 +227,103 @@ function requestTransaction(action, record, status) {
 }
 
 function resetVerification() {
+  verificationLookup?.abort();
+  verificationLookup = undefined;
   selectedVerification = undefined;
-  const result = byId('verification-status');
-  result.parentElement.dataset.tone = '';
-  notice(result, 'Ready to verify', 'Choose a video to compare its fingerprint with registry records.');
   byId('verify-history').hidden = true;
+  byId('verify-action').disabled = Boolean(verificationHash);
+  showVerification('Ready to verify', 'Choose a video to compare its fingerprint with registry records.');
 }
 
-function findRecord(digest) {
-  for (const [id] of records) {
-    if (recordDigest(id) === digest) return id;
+function showVerification(title, description, tone = '', digest) {
+  const result = byId('verification-status');
+  result.parentElement.dataset.tone = tone;
+  notice(result, title, description, tone, digest);
+}
+
+function showRegistryResult(result, digest) {
+  if (result.kind === 'unavailable') {
+    const description = result.reason === 'unsupported-deployment'
+      ? 'This app could not verify a supported registry deployment. Your local fingerprint is ready.'
+      : 'The registry lookup could not be completed. Your local fingerprint is ready. Try again when the connection recovers.';
+    showVerification('Registry result unknown', description, 'error', digest);
+    return;
   }
-  return undefined;
+  const block = `Registry block ${result.snapshot.blockNumber}.`;
+  if (result.kind === 'not-registered') {
+    showVerification('No registration found', `The registry has no record for this exact fingerprint. ${block}`, 'warning', digest);
+    return;
+  }
+
+  const multiple = result.records.length > 1;
+  const active = result.records[0].status === 'active';
+  const title = multiple ? 'Multiple publisher registrations found'
+    : active ? 'Active registration found' : 'Registration revoked';
+  const description = multiple
+    ? `This fingerprint matches ${result.records.length} publishers. Each registration has its own status. ${block}`
+    : `This file’s fingerprint matches a publisher’s ${active ? 'active' : 'revoked'} registration. ${block}`;
+  showVerification(title, description, multiple || !active ? 'warning' : '', digest);
+  const list = element('ul', '');
+  list.className = 'publisher-records';
+  list.setAttribute('aria-label', 'Matching publisher registrations');
+  for (const record of result.records) {
+    const item = element('li', '');
+    item.append(element('strong', record.status === 'active' ? 'Active' : 'Revoked'), element('code', record.publisher));
+    list.append(item);
+  }
+  byId('verification-status').append(list);
 }
 
-function verify(event) {
+async function verify(event) {
   event.preventDefault();
+  if (verificationHash || verificationLookup) return;
+  resetVerification();
   const expected = byId('expected');
-  const expectedDigest = expected.value.trim().toLowerCase().replace(/^0x/, '');
-  if (expectedDigest && !/^[0-9a-f]{64}$/.test(expectedDigest)) {
-    resetVerification();
+  const input = expected.value.trim();
+  if (input && !/^(?:0x)?[0-9a-f]{64}$/i.test(input)) {
     expected.setAttribute('aria-invalid', 'true');
     byId('expected-error').hidden = false;
     expected.focus();
     return;
   }
 
-  const localDigest = localVerification?.digest?.replace(/^0x/, '');
+  const expectedDigest = input ? `0x${input.toLowerCase().replace(/^0x/, '')}` : '';
   const sampleKey = byId('verify-file').value;
-  const digest = localDigest ?? (sampleKey ? samples[sampleKey].digest : undefined);
+  const digest = localVerification ?? (sampleKey ? `0x${samples[sampleKey].digest}` : undefined);
   if (!digest) {
-    resetVerification();
-    notice(byId('verification-status'), 'Nothing to verify', 'Choose a sample video or a file on this device.', 'warning');
+    showVerification('Nothing to verify', 'Choose a video on this device or try a sample video.', 'warning');
     return;
   }
 
-  const result = byId('verification-status');
-  byId('verify-history').hidden = true;
-  const matched = findRecord(digest);
-  selectedVerification = matched;
-
-  let content;
   if (expectedDigest && expectedDigest !== digest) {
-    content = ['Fingerprint mismatch', 'This file’s fingerprint differs from the one you entered. Check the fingerprint and the file version.', 'error'];
-  } else if (byId('verify-mode').value === 'rpc') {
-    content = ['Registry connection unavailable', 'The local fingerprint is ready. Try the registry lookup again when the connection recovers.', 'error'];
-  } else if (!matched) {
-    content = ['No registration found', 'The registry has no record for this exact fingerprint.', 'warning'];
-  } else {
-    content = recordState(matched) === 'Revoked'
-      ? ['Registration revoked', 'The fingerprint matches a record that the publisher revoked.', 'warning']
-      : ['Active registration found', 'This file’s fingerprint matches an active registry record.', ''];
-    byId('verify-history').hidden = false;
+    showVerification('Fingerprint mismatch',
+      'This fingerprint differs from the one you entered. Check the fingerprint and the file version.', 'error', digest);
+    return;
   }
-  notice(result, ...content, `0x${digest}`);
-  result.parentElement.dataset.tone = content[2];
+  if (sampleKey) {
+    if (byId('verify-mode').value === 'rpc') {
+      showVerification('Sample registry unavailable', 'Try the sample lookup again with the registry available.', 'error', digest);
+    } else if (!records.has(sampleKey)) {
+      showVerification('No sample registration found', 'The demonstration dataset has no record for this sample.', 'warning', digest);
+    } else {
+      selectedVerification = sampleKey;
+      const state = recordState(sampleKey);
+      showVerification(`${state} sample registration`, 'This result comes from the demonstration dataset.',
+        state === 'Revoked' ? 'warning' : '', digest);
+      byId('verify-history').hidden = false;
+    }
+    return;
+  }
+
+  const controller = new AbortController();
+  verificationLookup = controller;
+  byId('verify-action').disabled = true;
+  showVerification('Checking the registry', 'Looking up this fingerprint.', '', digest);
+  const result = await lookupRegistration(digest, controller.signal);
+  if (verificationLookup !== controller) return;
+  verificationLookup = undefined;
+  byId('verify-action').disabled = false;
+  showRegistryResult(result, digest);
 }
 
 function setRegistration(key, name, digest, hint) {
@@ -332,6 +385,9 @@ byId('registration-history').addEventListener('click', () => selectRecord(regist
 byId('verify-history').addEventListener('click', () => selectRecord(selectedVerification));
 byId('verify-form').addEventListener('submit', verify);
 byId('verify-file').addEventListener('change', () => {
+  verificationHash?.abort();
+  verificationHash = undefined;
+  byId('verify-local').value = '';
   localVerification = undefined;
   byId('verify-local-digest').hidden = true;
   byId('verify-hash-status').textContent = '';
@@ -340,36 +396,45 @@ byId('verify-file').addEventListener('change', () => {
 byId('expected').addEventListener('input', (event) => {
   event.target.removeAttribute('aria-invalid');
   byId('expected-error').hidden = true;
-  if (selectedVerification) resetVerification();
+  resetVerification();
 });
 
 byId('verify-local').addEventListener('change', async (event) => {
+  verificationHash?.abort();
   const file = event.target.files?.[0];
-  if (!file) {
-    localVerification = undefined;
-    byId('verify-local-digest').hidden = true;
-    byId('verify-hash-status').textContent = '';
-    resetVerification();
-    return;
-  }
   const status = byId('verify-hash-status');
-  status.textContent = `Computing fingerprint… (${formatBytes(file.size)})`;
+  verificationHash = file ? new AbortController() : undefined;
+  localVerification = undefined;
   byId('verify-local-digest').hidden = true;
   resetVerification();
+  if (!file) {
+    status.textContent = '';
+    return;
+  }
+  byId('verify-file').value = '';
+  const controller = verificationHash;
+  status.textContent = `Computing fingerprint… (${formatBytes(file.size)})`;
   try {
-    const fingerprint = await fingerprintFile(file, ({ bytesHashed, totalBytes }) => {
+    const fingerprint = await hashVerificationFile(file, controller.signal, ({ bytesHashed, totalBytes }) => {
+      if (verificationHash !== controller) return;
       const percent = totalBytes ? Math.floor((bytesHashed / totalBytes) * 100) : 0;
       status.textContent = `Computing fingerprint… ${percent}% (${formatBytes(bytesHashed)} / ${formatBytes(totalBytes)})`;
     });
-    localVerification = { name: file.name, digest: fingerprint };
+    if (verificationHash !== controller) return;
+    localVerification = fingerprint;
     byId('verify-local-digest').textContent = fingerprint;
     byId('verify-local-digest').hidden = false;
     status.textContent = 'Fingerprint ready.';
   } catch (error) {
-    localVerification = undefined;
+    if (verificationHash !== controller) return;
     status.textContent = error?.name === 'AbortError'
       ? 'Fingerprinting was cancelled. Select the file again to retry.'
       : 'Could not read the file. Select it again and retry.';
+  } finally {
+    if (verificationHash === controller) {
+      verificationHash = undefined;
+      byId('verify-action').disabled = false;
+    }
   }
 });
 
@@ -392,6 +457,10 @@ byId('advance').addEventListener('click', () => {
 });
 
 window.addEventListener('hashchange', () => showPage(true));
-window.addEventListener('pagehide', () => cancelHashing());
+window.addEventListener('pagehide', () => {
+  cancelHashing();
+  verificationHash?.abort();
+  if (verificationLookup) resetVerification();
+});
 showPage(false);
 renderHistory();

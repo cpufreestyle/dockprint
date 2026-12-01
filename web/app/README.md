@@ -3,8 +3,7 @@
 This directory holds the runnable Dockprint web app: the provenance flows from
 `design/provenance/` extended with the real local fingerprinting client from
 `web/src`. The app computes a SHA-256 fingerprint of a selected file in a
-dedicated worker, keeps the file bytes in the browser, and never sends them
-anywhere.
+dedicated worker and keeps the file bytes in the browser.
 
 ## Build
 
@@ -22,6 +21,7 @@ The build writes `web/app/dist/`:
 | `index.html`, `preview.js`, `app.css` | `web/app/src/` |
 | `styles.css` | `design/provenance/styles.css` |
 | `fingerprint.js`, `fingerprint.worker.js` | `web/src/`, bundled with esbuild |
+| `registry-lookup.js` | `web/src/registry-lookup.ts` and the v1 ABI, bundled with esbuild |
 
 The app loads as ES modules. `fingerprint.js` starts its worker with
 `new URL('./fingerprint.worker.js', import.meta.url)`, so the bundle and the
@@ -47,20 +47,51 @@ example a GitHub Pages job or a QW Pages publication of `web/app/dist`.
 Two deployment rules matter:
 
 - Serve `index.html` at the site root so the relative asset paths resolve.
-- Keep the site on one origin. The worker script and the page share it, and
-  the Content Security Policy blocks every other connection.
+- Keep the site on one origin. The worker script and the page share it.
+  The default build blocks network connections with Content Security Policy.
+  A build configured for verification permits connections to its own origin.
 
-## What the app does now
+## Verify a local video
 
-- Selects a local file and computes its real SHA-256 fingerprint with the
-  bundled worker. The digest matches `shasum -a 256` byte for byte.
-- Shows the fingerprint, the hashing progress and the record history.
-- Keeps the registry flows simulated: the wallet, the transactions and the
-  registry records are the local sample dataset from the design preview.
+File selection and hashing work offline after the worker loads. An optional
+expected fingerprint is compared on-device. A mismatch stops the lookup.
+Select **Verify video** to look up the digest with the configured provider.
+The app sends the digest as ABI calldata. File bytes, names, paths and
+metadata stay on the device.
 
-The live registry is not wired up yet. The official ME Beta Testnet EVM RPC is
-plaintext HTTP, so a page served over HTTPS cannot call it directly. A
-same-origin relay is the documented option and stays out of scope for this
-change. See [the feasibility evidence][feasibility].
+Results show each publisher and its active or revoked status. The app can
+report absence only after a complete read at a canonical snapshot. An
+unavailable or incomplete read leaves the local digest visible for retry.
+Sample verification, wallet writes and the history screen use demonstration
+records.
+
+### Configure a verified deployment
+
+For an integration build, set `DOCKPRINT_VERIFICATION_DEPLOYMENT` to a JSON
+object before running `npm run build:app --prefix web`:
+
+| Field | Value |
+| --- | --- |
+| `rpcPath` | Root-relative path to a same-origin EVM JSON-RPC endpoint |
+| `chainId` | Verified chain ID as a canonical lowercase hex quantity |
+| `address` | Verified registry address |
+| `codeHash` | Keccak-256 of the verified deployed runtime bytecode, as a `0x`-prefixed 32-byte hex value |
+| `blockTag` | `safe` or `finalized`, as required by the deployment's confirmation policy |
+
+Use an endpoint that supports the configured block tag and EIP-1898 canonical
+block-hash parameters for `eth_getCode` and `eth_call`. The app checks chain ID,
+runtime bytecode, protocol version and snapshot consistency. The lookup has a
+15-second deadline. Unconfigured builds show **Registry result unknown** for
+real files.
+
+The repository ships no deployment configuration. Live ME Beta Testnet
+verification requires a verified deployment and a browser-compatible
+same-origin endpoint. See the [testnet feasibility evidence][feasibility].
+
+### Test
+
+Run `npm test --prefix web` after installing Playwright Chromium as described in
+`web/README.md`. The app test uses a loopback JSON-RPC fixture and synthetic
+files to exercise the built page and inspect its requests.
 
 [feasibility]: ../../deployment/me-testnet-feasibility.md
